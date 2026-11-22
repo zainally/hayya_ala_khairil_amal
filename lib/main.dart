@@ -8,6 +8,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:android_alarm_manager_plus/android_alarm_manager_plus.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:home_widget/home_widget.dart';
 import 'location_service.dart';
 import 'prayer_time_service.dart';
 import 'alarm_manager_service.dart';
@@ -17,9 +18,16 @@ import 'audio_state_manager.dart'; // Centralized static audio manager cockpit
 // 🌟 Import your new update manager file here
 import 'app_update_manager.dart';
 
+@pragma('vm:entry-point')
+Future<void> homeWidgetBackgroundCallback(Uri? uri) async {
+	WidgetsFlutterBinding.ensureInitialized();
+	await WidgetService.refreshWidgetData();
+}
+
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  
+  // 🌟 Register background callback so PrayerWidgetProvider can refresh data without launching the app
+  await HomeWidget.registerInteractivityCallback(homeWidgetBackgroundCallback);
   // 🌟 Step 2: Intercept boot sequence to handle version migrations immediately
   try {
     print(">>> Checking app version and executing necessary migrations...");
@@ -67,6 +75,7 @@ class _PrayerDashboardScreenState extends State<PrayerDashboardScreen> with Widg
   bool _isLoading = true;
   bool _isLocationRefreshing = false; // Track inline GPS loading spin-wheels
   bool _isFajrAlarm = true; 
+  bool _isLightMode = false; //Tracks dynamic Fajr-to-Maghrib daytime theme
   int _hijriOffset = 0; 
   String _cityName = "جاري تحديد الموقع..."; 
   Map<String, DateTime> _prayerTimes = {};
@@ -114,6 +123,14 @@ class _PrayerDashboardScreenState extends State<PrayerDashboardScreen> with Widg
     'isha': 4,
   };
 
+  bool _evaluateDaytimeMode(DateTime now) {
+    if (!_prayerTimes.containsKey('fajr') || !_prayerTimes.containsKey('maghrib')) {
+      return false; // Default to dark mode before times are calculated
+    }
+    return now.isAfter(_prayerTimes['fajr']!) && now.isBefore(_prayerTimes['maghrib']!);
+  }
+  
+  
   @override
   void initState() {
     super.initState();
@@ -176,12 +193,15 @@ class _PrayerDashboardScreenState extends State<PrayerDashboardScreen> with Widg
     
     if (!value) {
       await AndroidAlarmManager.cancel(1001); 
+	  await prefs.remove('scheduled_alarm_fajr'); // 🌟 Clear saved timestamp so re-enabling works
+    
     }
     await _loadAndCalculateTimes();
   }
 
   Future<void> _loadAndCalculateTimes() async {
-    final Map<String, dynamic> coordinates = await LocationService.getSavedOrLiveLocation();
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+	final Map<String, dynamic> coordinates = await LocationService.getSavedOrLiveLocation();
     final double targetLat = coordinates['latitude'] as double;
     final double targetLng = coordinates['longitude'] as double;
     final String locationStatus = coordinates['status'] as String;
@@ -262,22 +282,30 @@ class _PrayerDashboardScreenState extends State<PrayerDashboardScreen> with Widg
         // Today's prayer time has passed; look ahead and book tomorrow's slot immediately
         targetTriggerTime = tomorrowTimes[prayerName]!;
       }
-
-      await AlarmManagerService.scheduleAzanAlarm(
-        alarmId: prayerAlarmIds[prayerName]!,
-        targetTime: targetTriggerTime,
-      );
+	  // 🌟 DEDUPLICATION CHECK: Only wake the OS AlarmManager if the scheduled timestamp changed
+      final String prefKey = 'scheduled_alarm_$prayerName';
+      final int? lastScheduledMillis = prefs.getInt(prefKey);
+      final int newTargetMillis = targetTriggerTime.millisecondsSinceEpoch;
+	  
+      if (lastScheduledMillis != newTargetMillis) {
+        await AlarmManagerService.scheduleAzanAlarm(
+          alarmId: prayerAlarmIds[prayerName]!,
+          targetTime: targetTriggerTime,
+        );
+        await prefs.setInt(prefKey, newTargetMillis);
+      }
     }
 
     if (mounted) {
       setState(() {
         _lat = targetLat;
         _lng = targetLng;
-        _cityName = resolvedCity;
+		_cityName = resolvedCity;
         _prayerTimes = structuredChronologicalTimes; 
         _hijriDateStr = calendarData['formatted']!;
         _shiaEventStr = calendarData['event']!;
         _calculatedDay = today.day;
+		_isLightMode = _evaluateDaytimeMode(today);
         _isLoading = false;
       });
 
@@ -345,15 +373,17 @@ class _PrayerDashboardScreenState extends State<PrayerDashboardScreen> with Widg
       final seconds = (difference.inSeconds % 60).toString().padLeft(2, '0');
 
       if (mounted) {
-        setState(() {
+        final bool shouldBeLight = _evaluateDaytimeMode(now);
+		setState(() {
           _nextPrayerKey = nextName!;
-          _countdownText = "$hours:$minutes:$seconds";
+		  _isLightMode = shouldBeLight;
+		  _countdownText = "$hours:$minutes:$seconds";
         });
       }
     });
   }
 
-  @override
+ @override
   Widget build(BuildContext context) {
     final listTimeFormat = DateFormat('hh:mm a'); 
     final String currentArabicNextName = _prayerArabicNames[_nextPrayerKey] ?? "";
@@ -362,18 +392,33 @@ class _PrayerDashboardScreenState extends State<PrayerDashboardScreen> with Widg
         ? 'مُنْتَصَفُ اللَّيْل (قَضَاء الْعِشَاء)' 
         : 'الْأَذَان التَّالِي: $currentArabicNextName';
 
+    // 🌟 Adaptive Fajr-to-Maghrib Color Palette
+    final Color overlayScrim = _isLightMode ? Colors.white.withOpacity(0.78) : Colors.black.withOpacity(0.48);
+    final Color appBarBg = _isLightMode ? Colors.white.withOpacity(0.85) : Colors.black.withOpacity(0.5);
+    final Color cardBg = _isLightMode ? Colors.white.withOpacity(0.88) : Colors.black.withOpacity(0.35);
+    final Color highlightCardBg = _isLightMode ? Colors.teal.shade50.withOpacity(0.95) : Colors.teal.shade900.withOpacity(0.6);
+    final Color primaryAccent = _isLightMode ? Colors.teal.shade800 : Colors.tealAccent;
+    final Color primaryText = _isLightMode ? Colors.black87 : Colors.white;
+    final Color secondaryText = _isLightMode ? Colors.black54 : Colors.white60;
+    final Color cardBorder = _isLightMode ? Colors.teal.shade200 : Colors.white10;
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text(
+        title: Text(
           'أَوْقَاتُ الصَّلَاةِ الْجَعْفَرِيَّة',
-          style: TextStyle(fontWeight: FontWeight.w600, fontSize: 18, color: Colors.white70, letterSpacing: 0.5),
+          style: TextStyle(
+            fontWeight: FontWeight.w600, 
+            fontSize: 18, 
+            color: _isLightMode ? Colors.black87 : Colors.white70, 
+            letterSpacing: 0.5,
+          ),
         ),
         centerTitle: true,
-        backgroundColor: Colors.black.withOpacity(0.5),
+        backgroundColor: appBarBg,
         elevation: 0,
         actions: [
           IconButton(
-            icon: const Icon(Icons.settings, color: Colors.tealAccent),
+            icon: Icon(Icons.settings, color: primaryAccent),
             tooltip: "Settings",
             onPressed: () async {
               await Navigator.push(
@@ -394,10 +439,10 @@ class _PrayerDashboardScreenState extends State<PrayerDashboardScreen> with Widg
             width: double.infinity,
             height: double.infinity,
           ),
-          Container(color: Colors.black.withOpacity(0.48)),
+          Container(color: overlayScrim),
           
           _isLoading
-              ? const Center(child: CircularProgressIndicator(color: Colors.tealAccent))
+              ? Center(child: CircularProgressIndicator(color: primaryAccent))
               : SafeArea(
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 4.0),
@@ -405,32 +450,32 @@ class _PrayerDashboardScreenState extends State<PrayerDashboardScreen> with Widg
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Card(
-                          color: Colors.black.withOpacity(0.4),
-                          shape: RoundedRectangleBorder(side: const BorderSide(color: Colors.white10, width: 0.5), borderRadius: BorderRadius.circular(8)),
+                          color: cardBg,
+                          shape: RoundedRectangleBorder(side: BorderSide(color: cardBorder, width: 0.5), borderRadius: BorderRadius.circular(8)),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 14.0, vertical: 10.0),
                             child: Row(
                               children: [
-                                const Icon(Icons.location_on, color: Colors.tealAccent, size: 20),
+                                Icon(Icons.location_on, color: primaryAccent, size: 20),
                                 const SizedBox(width: 12),
                                 Expanded(
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      Text(_cityName, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white)),
+                                      Text(_cityName, style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: primaryText)),
                                       const SizedBox(height: 2),
-                                      Text('Lat: ${_lat?.toStringAsFixed(4)} | Lng: ${_lng?.toStringAsFixed(4)}', style: const TextStyle(color: Colors.white60, fontSize: 11)),
+                                      Text('Lat: ${_lat?.toStringAsFixed(4)} | Lng: ${_lng?.toStringAsFixed(4)}', style: TextStyle(color: secondaryText, fontSize: 11)),
                                     ],
                                   ),
                                 ),
                                 _isLocationRefreshing
-                                    ? const SizedBox(
+                                    ? SizedBox(
                                         width: 22,
                                         height: 22,
-                                        child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.tealAccent),
+                                        child: CircularProgressIndicator(strokeWidth: 2.5, color: primaryAccent),
                                       )
                                     : IconButton(
-                                        icon: const Icon(Icons.refresh, color: Colors.tealAccent, size: 22),
+                                        icon: Icon(Icons.refresh, color: primaryAccent, size: 22),
                                         tooltip: "Refresh Location Coordinates",
                                         onPressed: () async {
                                           setState(() => _isLocationRefreshing = true);
@@ -454,8 +499,8 @@ class _PrayerDashboardScreenState extends State<PrayerDashboardScreen> with Widg
                         const SizedBox(height: 4),
 
                         Card(
-                          color: Colors.teal.shade900.withOpacity(0.25),
-                          shape: RoundedRectangleBorder(side: BorderSide(color: Colors.teal.shade700, width: 0.5), borderRadius: BorderRadius.circular(8)),
+                          color: _isLightMode ? Colors.teal.shade50.withOpacity(0.92) : Colors.teal.shade900.withOpacity(0.25),
+                          shape: RoundedRectangleBorder(side: BorderSide(color: _isLightMode ? Colors.teal.shade300 : Colors.teal.shade700, width: 0.5), borderRadius: BorderRadius.circular(8)),
                           child: Padding(
                             padding: const EdgeInsets.all(12.0),
                             child: Column(
@@ -464,14 +509,18 @@ class _PrayerDashboardScreenState extends State<PrayerDashboardScreen> with Widg
                                   _hijriDateStr,
                                   textAlign: TextAlign.center,
                                   textDirection: TextDirection.rtl,
-                                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.tealAccent),
+                                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: primaryAccent),
                                 ),
                                 if (_shiaEventStr.isNotEmpty) ...[
                                   const SizedBox(height: 4),
                                   Text(
                                     _shiaEventStr,
                                     textAlign: TextAlign.center,
-                                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: Colors.orangeAccent),
+                                    style: TextStyle(
+                                      fontSize: 13, 
+                                      fontWeight: FontWeight.w600, 
+                                      color: _isLightMode ? Colors.deepOrange.shade800 : Colors.orangeAccent,
+                                    ),
                                   ),
                                 ],
                               ],
@@ -480,25 +529,25 @@ class _PrayerDashboardScreenState extends State<PrayerDashboardScreen> with Widg
                         ),
                         const SizedBox(height: 4),
 
-                        const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 4.0),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4.0),
                           child: Text(
                             'حَيَّ عَلَى خَيْرِ الْعَمَلِ',
                             textAlign: TextAlign.center,
-                            style: TextStyle(fontSize: 30, fontWeight: FontWeight.bold, color: Colors.tealAccent),
+                            style: TextStyle(fontSize: 30, fontWeight: FontWeight.bold, color: primaryAccent),
                           ),
                         ),
                         const SizedBox(height: 4),
 
                         Card(
-                          color: Colors.black.withOpacity(0.3),
-                          shape: RoundedRectangleBorder(side: const BorderSide(color: Colors.white10, width: 0.5), borderRadius: BorderRadius.circular(8)),
+                          color: cardBg,
+                          shape: RoundedRectangleBorder(side: BorderSide(color: cardBorder, width: 0.5), borderRadius: BorderRadius.circular(8)),
                           child: SwitchListTile(
-                            title: const Text('أذان الفجر', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white)),
-                            subtitle: const Text('Fajr Alarm Notification', style: TextStyle(fontSize: 12, color: Colors.white60)),
-                            secondary: Icon(Icons.alarm, color: _isFajrAlarm ? Colors.tealAccent : Colors.white30),
+                            title: Text('أذان الفجر', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: primaryText)),
+                            subtitle: Text('Fajr Alarm Notification', style: TextStyle(fontSize: 12, color: secondaryText)),
+                            secondary: Icon(Icons.alarm, color: _isFajrAlarm ? primaryAccent : (_isLightMode ? Colors.black26 : Colors.white30)),
                             value: _isFajrAlarm,
-                            activeColor: Colors.tealAccent,
+                            activeColor: primaryAccent,
                             onChanged: _toggleFajrAlarm,
                           ),
                         ),
@@ -506,15 +555,15 @@ class _PrayerDashboardScreenState extends State<PrayerDashboardScreen> with Widg
 
                         Card(
                           elevation: 4,
-                          color: Colors.black.withOpacity(0.55),
-                          shape: RoundedRectangleBorder(side: const BorderSide(color: Colors.teal, width: 1.0), borderRadius: BorderRadius.circular(10)),
+                          color: _isLightMode ? Colors.white.withOpacity(0.92) : Colors.black.withOpacity(0.55),
+                          shape: RoundedRectangleBorder(side: BorderSide(color: _isLightMode ? Colors.teal.shade600 : Colors.teal, width: 1.0), borderRadius: BorderRadius.circular(10)),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(vertical: 10.0),
                             child: Column(
                               children: [
-                                Text(countdownHeader, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.white70)),
+                                Text(countdownHeader, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: _isLightMode ? Colors.black87 : Colors.white70)),
                                 const SizedBox(height: 4),
-                                Text(_countdownText, style: const TextStyle(fontSize: 38, fontWeight: FontWeight.bold, fontFamily: 'monospace', color: Colors.tealAccent)),
+                                Text(_countdownText, style: TextStyle(fontSize: 38, fontWeight: FontWeight.bold, fontFamily: 'monospace', color: primaryAccent)),
                               ],
                             ),
                           ),
@@ -564,14 +613,16 @@ class _PrayerDashboardScreenState extends State<PrayerDashboardScreen> with Widg
                               return Card(
                                 margin: const EdgeInsets.symmetric(vertical: 4),
                                 color: isNext 
-                                    ? Colors.teal.shade900.withOpacity(0.6) 
-                                    : (isMidnightRow ? Colors.red.shade900.withOpacity(0.2) : Colors.black.withOpacity(0.3)),
+                                    ? highlightCardBg 
+                                    : (isMidnightRow 
+                                        ? (_isLightMode ? Colors.red.shade50.withOpacity(0.9) : Colors.red.shade900.withOpacity(0.2)) 
+                                        : cardBg),
                                 shape: RoundedRectangleBorder(
                                   side: BorderSide(
                                     color: isNext 
-                                        ? Colors.tealAccent 
-                                        : (isMidnightRow ? Colors.redAccent.withOpacity(0.2) : Colors.white10), 
-                                    width: isNext ? 1.0 : 0.5
+                                        ? primaryAccent 
+                                        : (isMidnightRow ? Colors.redAccent.withOpacity(0.3) : cardBorder), 
+                                    width: isNext ? 1.2 : 0.5
                                   ),
                                   borderRadius: BorderRadius.circular(10),
                                 ),
@@ -580,20 +631,36 @@ class _PrayerDashboardScreenState extends State<PrayerDashboardScreen> with Widg
                                   leading: Icon(
                                     rowIcon, 
                                     color: isNext 
-                                        ? Colors.tealAccent 
-                                        : (isMidnightRow ? Colors.redAccent.withOpacity(0.6) : Colors.teal.shade400),
+                                        ? primaryAccent 
+                                        : (isMidnightRow 
+                                            ? Colors.redAccent.withOpacity(0.8) 
+                                            : (_isLightMode ? Colors.teal.shade700 : Colors.teal.shade400)),
                                     size: 20,
                                   ),
-                                  title: Text(arabicTitle, style: TextStyle(fontSize: 16, fontWeight: isNext ? FontWeight.bold : FontWeight.w500, color: isNext ? Colors.tealAccent : (isMidnightRow ? Colors.white70 : Colors.white))),
+                                  title: Text(
+                                    arabicTitle, 
+                                    style: TextStyle(
+                                      fontSize: 16, 
+                                      fontWeight: isNext ? FontWeight.bold : FontWeight.w500, 
+                                      color: isNext ? primaryAccent : (isMidnightRow ? (_isLightMode ? Colors.black54 : Colors.white70) : primaryText),
+                                    ),
+                                  ),
                                   
                                   trailing: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Text(formattedTime, style: TextStyle(fontSize: 15, fontWeight: isNext ? FontWeight.bold : FontWeight.w500, color: isNext ? Colors.tealAccent : Colors.white)),
+                                      Text(
+                                        formattedTime, 
+                                        style: TextStyle(
+                                          fontSize: 15, 
+                                          fontWeight: isNext ? FontWeight.bold : FontWeight.w500, 
+                                          color: isNext ? primaryAccent : primaryText,
+                                        ),
+                                      ),
                                       if (hasTaqeebatLink) ...[
                                         const SizedBox(width: 4),
                                         IconButton(
-                                          icon: Icon(Icons.auto_stories, size: 18, color: isNext ? Colors.tealAccent : Colors.white60),
+                                          icon: Icon(Icons.auto_stories, size: 18, color: isNext ? primaryAccent : secondaryText),
                                           tooltip: "View Taqeebat",
                                           onPressed: () {
                                             Navigator.push(
@@ -622,13 +689,13 @@ class _PrayerDashboardScreenState extends State<PrayerDashboardScreen> with Widg
                               Text(
                                 'Developed by Zain Ally & Google Gemini',
                                 textAlign: TextAlign.center,
-                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w400, color: Colors.white.withOpacity(0.4), letterSpacing: 0.8),
+                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w400, color: _isLightMode ? Colors.black54 : Colors.white.withOpacity(0.4), letterSpacing: 0.8),
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                'Version 2.0.7', // 🌟 FIXED: Bumped version tag to 2.0.6
+                                'Version 3.0.0',
                                 textAlign: TextAlign.center,
-                                style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.tealAccent.withOpacity(0.5), letterSpacing: 1.0),
+                                style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: primaryAccent.withOpacity(0.7), letterSpacing: 1.0),
                               ),
                             ],
                           ),

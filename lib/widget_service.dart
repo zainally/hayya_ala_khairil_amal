@@ -27,7 +27,7 @@ class WidgetService {
         final SharedPreferences prefs = await SharedPreferences.getInstance();
         final int hijriOffset = prefs.getInt('hijri_offset') ?? 0;
 
-        final coordinates = await LocationService.getSavedOrLiveLocation();
+        final coordinates = await LocationService.getSavedOrLiveLocation(forceFresh: false);
         final double lat = coordinates['latitude']!;
         final double lng = coordinates['longitude']!;
 

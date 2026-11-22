@@ -4,7 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class LocationService {
   /// Fetches system coordinates or returns a status map indicating the source state
-  static Future<Map<String, dynamic>> getSavedOrLiveLocation() async {
+  static Future<Map<String, dynamic>> getSavedOrLiveLocation({bool forceFresh = true}) async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     final bool useManual = prefs.getBool('use_manual_location') ?? false;
 
@@ -16,14 +16,27 @@ class LocationService {
         'status': 'manual',
       };
     }
-
-    // 2. Live GPS Mode
+	
+	// 2. Battery-Saver Background Path: Use cached coordinates immediately without waking GPS hardware
+    if (!forceFresh) {
+      final double? cachedLat = prefs.getDouble('last_known_gps_lat');
+      final double? cachedLng = prefs.getDouble('last_known_gps_lng');
+      if (cachedLat != null && cachedLng != null) {
+        return {
+          'latitude': cachedLat,
+          'longitude': cachedLng,
+          'status': 'gps_fallback_cached',
+        };
+      }
+    }
+	
+    // 3. Foreground Live GPS Mode
     try {
       bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
       LocationPermission permission = await Geolocator.checkPermission();
       
       // If permission is denied (the default install state), prompt the user immediately!
-      if (permission == LocationPermission.denied) {
+      if (permission == LocationPermission.denied && forceFresh) {
         permission = await Geolocator.requestPermission();
       }
 	  

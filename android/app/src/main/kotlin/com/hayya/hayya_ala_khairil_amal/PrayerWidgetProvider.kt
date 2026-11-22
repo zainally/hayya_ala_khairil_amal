@@ -4,13 +4,25 @@ import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
-import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.widget.RemoteViews
+import es.antonborri.home_widget.HomeWidgetBackgroundIntent
 import es.antonborri.home_widget.HomeWidgetPlugin
 
 class PrayerWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        // 🌟 Trigger background Dart isolate to recalculate fresh prayer times & Hijri date
+        try {
+            val backgroundIntent = HomeWidgetBackgroundIntent.getBroadcast(
+                context,
+                Uri.parse("hayya://update_widget")
+            )
+            backgroundIntent.send()
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+
         for (appWidgetId in appWidgetIds) {
             try {
                 val widgetData = HomeWidgetPlugin.getData(context)

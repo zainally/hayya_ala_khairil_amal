@@ -12,6 +12,8 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'hijri_calendar_helper.dart';
 import 'widget_service.dart';
 import 'audio_state_manager.dart';
+import 'location_service.dart';
+import 'prayer_time_service.dart';
 
 class AlarmManagerService {
   static Future<void> initializeEngine() async {
@@ -70,6 +72,43 @@ void hayyaBackgroundAzanExecutor(int id) async {
     await WidgetService.refreshWidgetData(); 
   } catch (_) {}
 
+  // 🌟 1B. SELF-RESCHEDULING ENGINE: Book tomorrow's slot for this prayer automatically
+  try {
+    final Map<int, String> idToPrayer = {
+      1001: 'fajr',
+      1002: 'dhuhr',
+      1003: 'asr',
+      1004: 'maghrib',
+      1005: 'isha',
+    };
+
+    if (idToPrayer.containsKey(id)) {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final bool isFajrEnabled = prefs.getBool('is_fajr_alarm_on') ?? true;
+
+      if (id != 1001 || isFajrEnabled) {
+        final coordinates = await LocationService.getSavedOrLiveLocation(forceFresh: false);
+        final tomorrow = DateTime.now().add(const Duration(days: 1));
+        final tomorrowTimes = PrayerTimeService.calculateJafariTimes(
+          latitude: coordinates['latitude'] as double,
+          longitude: coordinates['longitude'] as double,
+          date: tomorrow,
+        );
+
+        final String prayerKey = idToPrayer[id]!;
+        final DateTime? nextTrigger = tomorrowTimes[prayerKey];
+        if (nextTrigger != null) {
+          await AlarmManagerService.scheduleAzanAlarm(
+            alarmId: id,
+            targetTime: nextTrigger,
+          );
+          await prefs.setInt('scheduled_alarm_$prayerKey', nextTrigger.millisecondsSinceEpoch);
+        }
+      }
+    }
+  } catch (e) {
+    print("!!! Background self-reschedule error: $e");
+  }
   // 2. TEXT NOTIFICATION ENGINE
   try {
     final FlutterLocalNotificationsPlugin localNotif = FlutterLocalNotificationsPlugin();
@@ -126,6 +165,7 @@ void hayyaBackgroundAzanExecutor(int id) async {
   if (id == 1001) {
     final player = AudioStateManager.globalPlayer;
     final ReceivePort backgroundCommandPort = ReceivePort(); // 🌟 Port to receive UI events
+	AudioSession? session; // 🌟 Declare outside try so finally can release it 
     
     try {
       // 🌟 Open communication port pipeline inside background memory space
@@ -150,7 +190,7 @@ void hayyaBackgroundAzanExecutor(int id) async {
         contentType: AndroidAudioContentType.music,
       ));
 
-      final session = await AudioSession.instance;
+      session = await AudioSession.instance;
       await session.configure(const AudioSessionConfiguration(
         androidAudioAttributes: AndroidAudioAttributes(
           usage: AndroidAudioUsage.alarm,
@@ -178,13 +218,24 @@ void hayyaBackgroundAzanExecutor(int id) async {
         
         // Broadcast layout display updates straight up to your home screen
         AudioStateManager.notifyDashboard(true);
-        
+        // 🌟 ADD THIS: Hard 6-minute safety cutoff to prevent infinite wake locks
+        Future.delayed(const Duration(minutes: 6), () async {
+          if (player.playing) {
+            await player.stop();
+          }
+        });
         // 🌟 Execution holds right here until completion or until player.stop() is called via the port
         await player.play();
       }
     } catch (error) {
       print("!!! BACKGROUND ISOLATE AUDIO EXCEPTION: $error");
     } finally {
+      // 🌟 ADD THIS: Release OS audio focus so the CPU can return to Deep Sleep immediately
+      try {
+        await session?.setActive(false);
+        await player.stop();
+      } catch (_) {}
+
       // 🌟 Clean up ports and notify dashboard when playback ends naturally or is cut off
       backgroundCommandPort.close();
       IsolateNameServer.removePortNameMapping('azan_commands_port');
