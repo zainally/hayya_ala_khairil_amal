@@ -20,8 +20,12 @@ import 'app_update_manager.dart';
 
 @pragma('vm:entry-point')
 Future<void> homeWidgetBackgroundCallback(Uri? uri) async {
-	WidgetsFlutterBinding.ensureInitialized();
-	await WidgetService.refreshWidgetData();
+	try {
+		WidgetsFlutterBinding.ensureInitialized();
+		await WidgetService.refreshWidgetData();
+	} catch (e) {
+		print("!!! Widget background callback error: $e");
+	}
 }
 
 void main() async {

@@ -1,7 +1,6 @@
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:home_widget/home_widget.dart';
-import 'location_service.dart';
 import 'prayer_time_service.dart';
 import 'hijri_calendar_helper.dart';
 
@@ -23,16 +22,25 @@ class WidgetService {
         islamicDateStr = preCalculatedHijriDate;
         shiaEventStr = preCalculatedShiaEvent ?? "";
       } else {
-        // Background isolate fallback execution loop
+        // Background isolate fallback execution loop (pure Dart + SharedPreferences)
         final SharedPreferences prefs = await SharedPreferences.getInstance();
         final int hijriOffset = prefs.getInt('hijri_offset') ?? 0;
+        final bool useManual = prefs.getBool('use_manual_location') ?? false;
 
-        final coordinates = await LocationService.getSavedOrLiveLocation(forceFresh: false);
-        final double lat = coordinates['latitude']!;
-        final double lng = coordinates['longitude']!;
+        final double lat = useManual
+            ? ((prefs.get('manual_lat') as num?)?.toDouble() ?? 24.8607)
+            : ((prefs.get('last_known_lat') as num?)?.toDouble() ??
+               (prefs.get('saved_lat') as num?)?.toDouble() ??
+               24.8607);
+
+        final double lng = useManual
+            ? ((prefs.get('manual_lng') as num?)?.toDouble() ?? 67.0011)
+            : ((prefs.get('last_known_lng') as num?)?.toDouble() ??
+               (prefs.get('saved_lng') as num?)?.toDouble() ??
+               67.0011);
 
         final today = DateTime.now();
-        
+
         // 🌟 Fixed: Cast explicitly to resolve background type mismatch exceptions safely
         calculatedTimes = Map<String, DateTime>.from(
           PrayerTimeService.calculateJafariTimes(
