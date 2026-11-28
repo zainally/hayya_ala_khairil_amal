@@ -83,8 +83,10 @@ void hayyaBackgroundAzanExecutor(int id) async {
     };
 
     if (idToPrayer.containsKey(id)) {
+      
       final SharedPreferences prefs = await SharedPreferences.getInstance();
-      final bool isFajrEnabled = prefs.getBool('is_fajr_alarm_on') ?? true;
+      final double fajrAngle = prefs.getDouble('fajr_angle') ?? 18.0;
+	  final bool isFajrEnabled = prefs.getBool('is_fajr_alarm_on') ?? true;
 
       if (id != 1001 || isFajrEnabled) {
         final coordinates = await LocationService.getSavedOrLiveLocation(forceFresh: false);
@@ -93,6 +95,7 @@ void hayyaBackgroundAzanExecutor(int id) async {
           latitude: coordinates['latitude'] as double,
           longitude: coordinates['longitude'] as double,
           date: tomorrow,
+		  fajrAngle: fajrAngle,
         );
 
         final String prayerKey = idToPrayer[id]!;
@@ -217,7 +220,7 @@ void hayyaBackgroundAzanExecutor(int id) async {
         await player.setAudioSource(AudioSource.file(localPlaybackFile.path));
         
         // Broadcast layout display updates straight up to your home screen
-        AudioStateManager.notifyDashboard(true);
+        await AudioStateManager.notifyDashboard(true);
         // 🌟 ADD THIS: Hard 6-minute safety cutoff to prevent infinite wake locks
         Future.delayed(const Duration(minutes: 6), () async {
           if (player.playing) {
@@ -239,7 +242,7 @@ void hayyaBackgroundAzanExecutor(int id) async {
       // 🌟 Clean up ports and notify dashboard when playback ends naturally or is cut off
       backgroundCommandPort.close();
       IsolateNameServer.removePortNameMapping('azan_commands_port');
-      AudioStateManager.notifyDashboard(false);
+      await AudioStateManager.notifyDashboard(false);
     }
   }
 }

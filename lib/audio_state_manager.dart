@@ -1,30 +1,42 @@
-import 'dart:ui';
 import 'dart:isolate';
+import 'dart:ui';
 import 'package:just_audio/just_audio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class AudioStateManager {
   static final AudioPlayer globalPlayer = AudioPlayer();
 
-  static void notifyDashboard(bool isPlaying) {
-    final SendPort? sendPort = IsolateNameServer.lookupPortByName('azan_playback_port');
-    sendPort?.send(isPlaying);
+  /// Broadcasts playback state to any active UI isolate AND persists it for cold starts
+  static Future<void> notifyDashboard(bool isPlaying) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('is_azan_playing_now', isPlaying);
+    } catch (_) {}
+
+    final SendPort? uiPort = IsolateNameServer.lookupPortByName('azan_playback_port');
+    uiPort?.send(isPlaying);
   }
 
-  static Future<void> stopEverything() async {
-    // 1. Instantly silence the foreground player if running a settings preview
+  /// Reads the cross-isolate playback state fresh from disk
+  static Future<bool> checkPersistedPlaybackState() async {
     try {
-      if (globalPlayer.playing) {
-        await globalPlayer.stop();
-      }
-    } catch (e) {
-      print("Global player stop exception: $e");
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload(); // Force fresh read across background/foreground isolates
+      return prefs.getBool('is_azan_playing_now') ?? false;
+    } catch (_) {
+      return false;
     }
+  }
 
-    // 2. 🌟 THE FIX: Fire a direct reverse memory shot straight into the background isolate port
-    final SendPort? bgCommandPort = IsolateNameServer.lookupPortByName('azan_commands_port');
-    bgCommandPort?.send('STOP');
+  /// Terminates local and background audio playback cleanly
+  static Future<void> stopEverything() async {
+    try {
+      await globalPlayer.stop();
+    } catch (_) {}
 
-    // 3. Clear UI layouts
-    notifyDashboard(false);
+    final SendPort? bgPort = IsolateNameServer.lookupPortByName('azan_commands_port');
+    bgPort?.send('STOP');
+
+    await notifyDashboard(false);
   }
 }

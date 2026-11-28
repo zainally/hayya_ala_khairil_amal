@@ -25,28 +25,26 @@ class WidgetService {
         // Background isolate fallback execution loop (pure Dart + SharedPreferences)
         final SharedPreferences prefs = await SharedPreferences.getInstance();
         final int hijriOffset = prefs.getInt('hijri_offset') ?? 0;
+        final double fajrAngle = prefs.getDouble('fajr_angle') ?? 18.0;
         final bool useManual = prefs.getBool('use_manual_location') ?? false;
 
         final double lat = useManual
-            ? ((prefs.get('manual_lat') as num?)?.toDouble() ?? 24.8607)
-            : ((prefs.get('last_known_lat') as num?)?.toDouble() ??
-               (prefs.get('saved_lat') as num?)?.toDouble() ??
-               24.8607);
+            ? ((prefs.get('manual_lat') as num?)?.toDouble() ?? 32.6160)
+            : ((prefs.get('last_known_gps_lat') as num?)?.toDouble() ?? 32.6160);
 
         final double lng = useManual
-            ? ((prefs.get('manual_lng') as num?)?.toDouble() ?? 67.0011)
-            : ((prefs.get('last_known_lng') as num?)?.toDouble() ??
-               (prefs.get('saved_lng') as num?)?.toDouble() ??
-               67.0011);
+            ? ((prefs.get('manual_lng') as num?)?.toDouble() ?? 44.0248)
+            : ((prefs.get('last_known_gps_lng') as num?)?.toDouble() ?? 44.0248);
 
         final today = DateTime.now();
 
-        // 🌟 Fixed: Cast explicitly to resolve background type mismatch exceptions safely
+        // Cast explicitly to resolve background type mismatch exceptions safely
         calculatedTimes = Map<String, DateTime>.from(
           PrayerTimeService.calculateJafariTimes(
             latitude: lat,
             longitude: lng,
             date: today,
+            fajrAngle: fajrAngle,
           )
         );
 

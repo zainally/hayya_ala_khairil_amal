@@ -5,33 +5,21 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.graphics.Color
-import android.net.Uri
 import android.widget.RemoteViews
-import es.antonborri.home_widget.HomeWidgetBackgroundIntent
 import es.antonborri.home_widget.HomeWidgetPlugin
 
 class PrayerWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        // 🌟 Trigger background Dart isolate to recalculate fresh prayer times & Hijri date
-        try {
-            val backgroundIntent = HomeWidgetBackgroundIntent.getBroadcast(
-                context,
-                Uri.parse("hayya://update_widget")
-            )
-            backgroundIntent.send()
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
+        val widgetData = HomeWidgetPlugin.getData(context)
 
         for (appWidgetId in appWidgetIds) {
             try {
-                val widgetData = HomeWidgetPlugin.getData(context)
                 val views = RemoteViews(context.packageName, R.layout.prayer_widget)
 
                 // Render the active Hijri date string
                 views.setTextViewText(R.id.widget_hijri_date, widgetData.getString("hijri_date", "---"))
                 
-                // 🌟 ADDED: Extract and render dynamic Salawat + Shia Event text block
+                // Render dynamic Salawat + Shia Event text block
                 val defaultSalawat = "اللَّهُمَّ صَلِّ عَلَى مُحَمَّدٍ وَآلِ مُحَمَّدٍ وَعَجِّلْ فَرَجَهُمْ"
                 views.setTextViewText(R.id.widget_salawat_text, widgetData.getString("salawat_display_text", defaultSalawat))
                 
